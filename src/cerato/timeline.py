@@ -1,7 +1,7 @@
 """
 Manages the main timeline
 """
-from source import *
+from .source import *
 
 import numpy as np
 import numpy as np
@@ -109,7 +109,7 @@ class Timeline:
         for x in self.audio_timeline:
             x._build(preview)
         
-        audio = CompositeAudioClip([x.clip for x in self.audio_timeline])
+        audio = CompositeAudioClip([x.clip for x in self.audio_timeline]) if self.audio_timeline else None
 
 
         for x in self.video_timeline:

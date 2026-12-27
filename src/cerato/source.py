@@ -45,6 +45,7 @@ class VideoLink():
         filepath = f"output_{resolution_identifier}_{self.video_id}.mp4"
 
         if os.path.exists(filepath):
+            self.filepath = filepath
             return
 
         ydl_opts = {
@@ -60,7 +61,7 @@ class VideoLink():
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
 
-        self.filepath = self.filepath
+        self.filepath = filepath
 
 
     def _get_remaining_info(self):
@@ -122,6 +123,7 @@ class AudioLink():
         filepath = f"output_audio_{resolution_identifier}_{self.video_id}.wav"
         
         if os.path.exists(filepath):
+            self.filepath = filepath
             return
 
         ydl_opts = {
