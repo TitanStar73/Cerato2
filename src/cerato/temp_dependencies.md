@@ -2,3 +2,4 @@
 
 !pip install -U "yt-dlp[default]"
 !pip install moviepy
+!pip install opencv-python
