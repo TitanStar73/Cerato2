@@ -82,6 +82,76 @@ class VideoFile():
 
 
 
+class AudioLink():
+    """
+    A youtube video where only the audio matters
+    """
+    def __init__(self, url:str, video_id = None):
+        self.url = url
+        self.filepath = None
+        self.video_id = video_id if video_id is not None else _id_from_link(url)
+        self.title = None
+        self.channel = None
+        self.duration = None #None for livestreams
+        self.views = None
+        self.max_bitrate = None #in kbps
+
+        #self._get_remaining_info()
+
+    def _download(self, high_res = False):
+        """
+        Downloads self as a .wav
+        high_res: False is already good quality (~130kbps AAC on youtube). True takes the best audio available.
+        Only changes which audio is downloaded, the .wav takes about the same space (~10MB per minute).
+        """
+        format_str = "ba/b" if high_res else "ba[ext=m4a]/ba/b"
+
+        url = f"https://www.youtube.com/watch?v={self.video_id}"
+        resolution_identifier = "hr" if high_res else "sd"
+
+        ydl_opts = {
+            "format": format_str,
+            "outtmpl": f"output_audio_{resolution_identifier}_{self.video_id}.%(ext)s", #must stay %(ext)s, the .wav is only made after downloading
+            "final_ext": "wav", #lets yt_dlp skip the download if the .wav already exists
+            "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "wav"}],
+            "js_runtimes": {
+                "node": {}
+            },
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+
+        self.filepath = f"output_audio_{resolution_identifier}_{self.video_id}.wav"
+
+
+    def _get_remaining_info(self):
+        if None in [self.title, self.channel, self.duration, self.views, self.max_bitrate]:
+            ydl_opts = {
+                "quiet": True,
+                "js_runtimes": {"node": {}},
+            }
+
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={self.video_id}", download=False)
+
+                self.title = info.get("title") if self.title is None else self.title
+                self.channel = info.get("channel") if self.channel is None else self.channel
+                self.duration = info.get("duration") if self.duration is None else self.duration
+                self.views = info.get("view_count") if self.views is None else self.views
+                self.max_bitrate = self.max_bitrate if self.max_bitrate is not None else max(
+                        (f["abr"] for f in info["formats"]
+                        if f.get("acodec") != "none" and f.get("abr")),
+                        default=None,
+                    )
+
+
+class AudioFile():
+    def __init__(self, filepath:str):
+        self.filepath = filepath
+
+
+
 class SearchTool:
     def __init__(self):
         pass
@@ -105,6 +175,32 @@ class SearchTool:
         for e in info["entries"]:
             output.append(VideoLink(url = e["url"], video_id = e["id"]))
             
+            output[-1].title = e.get("title")
+            output[-1].channel = e.get("channel")
+            output[-1].duration = e.get("duration")
+            output[-1].views = e.get("view_count")
+
+        return output
+
+    def search_audio(self, query: str, max_results: int = 10) -> list[AudioLink]:
+        """
+        Searches youtube, for when only the audio matters
+        query: search text
+        max_results: number of results to return
+        Returns a list of AudioLink objects
+        """
+        ydl_opts = {
+            "extract_flat": True, #only read the search page, don't open each video
+            "quiet": True,
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{max_results}:{query}", download=False)
+
+        output = []
+        for e in info["entries"]:
+            output.append(AudioLink(url = e["url"], video_id = e["id"]))
+
             output[-1].title = e.get("title")
             output[-1].channel = e.get("channel")
             output[-1].duration = e.get("duration")
