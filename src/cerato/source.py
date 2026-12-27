@@ -156,11 +156,12 @@ class SearchTool:
     def __init__(self):
         pass
 
-    def search_videos(self, query: str, max_results: int = 10) -> list[VideoLink]:
+    def search_videos(self, query: str, max_results: int = 10, min_views: int = 0) -> list[VideoLink]:
         """
         Searches youtube
         query: search text
         max_results: number of results to return
+        min_views: skip anything with fewer views (also skips livestreams, they have no view count). Can return fewer than max_results
         Returns a list of VideoLink objects
         """
         ydl_opts = {
@@ -168,11 +169,18 @@ class SearchTool:
             "quiet": True,
         }
 
+        fetch_count = max_results * 5 if min_views else max_results #fetch extra, since some get skipped
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{max_results}:{query}", download=False)
+            info = ydl.extract_info(f"ytsearch{fetch_count}:{query}", download=False)
 
         output = []
         for e in info["entries"]:
+            if (e.get("view_count") or 0) < min_views:
+                continue
+            if len(output) == max_results:
+                break
+
             output.append(VideoLink(url = e["url"], video_id = e["id"]))
             
             output[-1].title = e.get("title")
@@ -182,11 +190,12 @@ class SearchTool:
 
         return output
 
-    def search_audio(self, query: str, max_results: int = 10) -> list[AudioLink]:
+    def search_audio(self, query: str, max_results: int = 10, min_views: int = 0) -> list[AudioLink]:
         """
         Searches youtube, for when only the audio matters
         query: search text
         max_results: number of results to return
+        min_views: skip anything with fewer views (also skips livestreams, they have no view count). Can return fewer than max_results
         Returns a list of AudioLink objects
         """
         ydl_opts = {
@@ -194,11 +203,18 @@ class SearchTool:
             "quiet": True,
         }
 
+        fetch_count = max_results * 5 if min_views else max_results #fetch extra, since some get skipped
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{max_results}:{query}", download=False)
+            info = ydl.extract_info(f"ytsearch{fetch_count}:{query}", download=False)
 
         output = []
         for e in info["entries"]:
+            if (e.get("view_count") or 0) < min_views:
+                continue
+            if len(output) == max_results:
+                break
+
             output.append(AudioLink(url = e["url"], video_id = e["id"]))
 
             output[-1].title = e.get("title")
