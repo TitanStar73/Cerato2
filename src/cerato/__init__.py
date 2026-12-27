@@ -1,1 +1,1 @@
-print("Welcome to Cerato")
+print("Welcome to Cerato")    

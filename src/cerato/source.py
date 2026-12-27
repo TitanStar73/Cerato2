@@ -3,7 +3,12 @@ Get videos, songs, etc.
 """
 
 import re
-import yt_dlp
+try:
+    import yt_dlp
+except ImportError:
+    pass
+
+import os
 
 def _id_from_link(url: str) -> str:
     url = url.strip()
@@ -37,12 +42,16 @@ class VideoLink():
 
         url = f"https://www.youtube.com/watch?v={self.video_id}"
         resolution_identifier = "hr" if high_res else "480p"
+        filepath = f"output_{resolution_identifier}_{self.video_id}.mp4"
+
+        if os.path.exists(filepath):
+            return
 
         ydl_opts = {
             #"format": "bestvideo*+bestaudio/best",
             "format": format_str,
             "merge_output_format": "mp4",
-            "outtmpl": f"output_{resolution_identifier}_{self.video_id}.mp4",
+            "outtmpl": filepath,
             "js_runtimes": {
                 "node": {}
             },
@@ -51,7 +60,7 @@ class VideoLink():
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
 
-        self.filepath = f"output_{resolution_identifier}_{self.video_id}.mp4"
+        self.filepath = self.filepath
 
 
     def _get_remaining_info(self):
@@ -79,6 +88,8 @@ class VideoLink():
 class VideoFile():
     def __init__(self, filepath:str):
         self.filepath = filepath
+    def _download(self, high_res = False):
+        pass
 
 
 
@@ -108,6 +119,10 @@ class AudioLink():
 
         url = f"https://www.youtube.com/watch?v={self.video_id}"
         resolution_identifier = "hr" if high_res else "sd"
+        filepath = f"output_audio_{resolution_identifier}_{self.video_id}.wav"
+        
+        if os.path.exists(filepath):
+            return
 
         ydl_opts = {
             "format": format_str,
@@ -122,7 +137,7 @@ class AudioLink():
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
 
-        self.filepath = f"output_audio_{resolution_identifier}_{self.video_id}.wav"
+        self.filepath = filepath
 
 
     def _get_remaining_info(self):
@@ -150,6 +165,8 @@ class AudioFile():
     def __init__(self, filepath:str):
         self.filepath = filepath
 
+    def _download(self, high_res = False):
+        pass
 
 
 class SearchTool:
