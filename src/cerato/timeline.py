@@ -82,7 +82,7 @@ class VideoTimeline:
         frame[:,:,3] = 255
 
         for binding in self.bindings:
-            frame = binding._get_frame(t-self.start, res, frame, self)
+            frame = binding._get_frame(t, res, frame, self)
 
         return _cover(frame,W,H)
 
@@ -131,12 +131,14 @@ class Timeline:
             x._build(preview)
 
         def create_clip(vt):
+            duration = min(vt.end - vt.start, vt.clip.duration) #the clip may be shorter than its slot, e.g. after VideoTrim
+
             @lru_cache(maxsize=1)
             def make_frame(t):
                 return vt._get_frame(t, (W,H))
 
-            rgb = VideoClip(lambda t: make_frame(t)[:,:,:3], duration=vt.end-vt.start)
-            mask = VideoClip(lambda t: make_frame(t)[:,:,3]/255, is_mask=True, duration=vt.end-vt.start)
+            rgb = VideoClip(lambda t: make_frame(t)[:,:,:3], duration=duration)
+            mask = VideoClip(lambda t: make_frame(t)[:,:,3]/255, is_mask=True, duration=duration)
             return rgb.with_mask(mask).with_start(vt.start)
 
         layers = [create_clip(vt) for vt in sorted(self.video_timeline, key=lambda x:x.z)]

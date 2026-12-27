@@ -66,4 +66,4 @@ class VideoReverse(VideoBinding):
         super().__init__()
 
     def _get_frame(self, t, res, frame, vt):
-        return frame[::-1]
+        return frame[::-1, ::-1]
