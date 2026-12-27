@@ -105,7 +105,6 @@ class SearchTool:
         for e in info["entries"]:
             output.append(VideoLink(url = e["url"], video_id = e["id"]))
             
-            output[-1].video_id = e.get("id")
             output[-1].title = e.get("title")
             output[-1].channel = e.get("channel")
             output[-1].duration = e.get("duration")
