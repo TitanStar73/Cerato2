@@ -14,8 +14,19 @@ def _id_from_link(url: str) -> str:
         return url
     raise ValueError(f"Could not find a youtube video id in: {url!r}")
 
+class Video:
+    def __new__(cls, source):
+        URL_PATTERN = r"""(?:https?://|www\.)[^\s<>"']+(?<![.,;:!?])"""
 
-class VideoLink:
+        if cls is Video:  # only reroute direct Video(...) calls
+            cls = VideoLink if URL_PATTERN.fullmatch(source) else VideoFile
+        return super().__new__(cls)
+
+    def __init__(self, source):
+        self.source = source
+
+
+class VideoLink(Video):
     def __init__(self, url:str, video_id = None):
         self.url = url
         self.filepath = None
@@ -26,7 +37,7 @@ class VideoLink:
         self.views = None
         self.max_res = None
 
-        self._get_remaining_info()
+        #self._get_remaining_info()
 
 
 
@@ -35,16 +46,16 @@ class VideoLink:
         Downloads self
         high_res: Keep false by default. Uses significantly more space.
         """
-        format_str = "(bv*)+(ba[ext=m4a]/ba[ext=webm]/ba)/b" if high_res else "bv*[height<=480]+ba/b[height<=480] / wv*+ba/w"
+        format_str = "(bv*)+(ba[ext=m4a]/ba[ext=webm]/ba)/b" if high_res else "bv*[aspect_ratio<1][width<=480]+ba/b[aspect_ratio<1][width<=480]/bv*[height<=480]+ba/b[height<=480]/wv*+ba/w"
+
         url = f"https://www.youtube.com/watch?v={self.video_id}"
         resolution_identifier = "hr" if high_res else "480p"
-        self.filepath = f"output_{resolution_identifier}_{self.video_id}.mp4"
 
         ydl_opts = {
             #"format": "bestvideo*+bestaudio/best",
             "format": format_str,
             "merge_output_format": "mp4",
-            "outtmpl": self.filepath,
+            "outtmpl": f"output_{resolution_identifier}_{self.video_id}.mp4",
             "js_runtimes": {
                 "node": {}
             },
@@ -52,6 +63,8 @@ class VideoLink:
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
+
+        self.filepath = f"output_{resolution_identifier}_{self.video_id}.mp4"
 
 
     def _get_remaining_info(self):
@@ -76,32 +89,22 @@ class VideoLink:
                     )
 
 
-class VideoFile:
+class VideoFile(Video):
     def __init__(self, filepath:str):
         self.filepath = filepath
 
-
-class Video:
-    def __init__(self, source):
-        pattern = r"""(?:https?://|www\.)[^\s<>"']+(?<![.,;:!?])"""
-
-        if re.fullmatch(pattern, source):
-            self = VideoLink(source)
-        else:
-            self = VideoFile(source)
 
 
 class SearchTool:
     def __init__(self):
         pass
 
-    def search_videos(query: str, max_results: int = 10) -> list[VideoLink]:
+    def search_videos(self, query: str, max_results: int = 10) -> list[VideoLink]:
         """
         Searches youtube
         query: search text
         max_results: number of results to return
-        Returns a list of dicts with keys: id, url, title, channel, duration, views
-        duration is in seconds, and is None for livestreams (filter these out before downloading)
+        Returns a list of VideoLink objects
         """
         ydl_opts = {
             "extract_flat": True, #only read the search page, don't open each video
@@ -111,5 +114,13 @@ class SearchTool:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(f"ytsearch{max_results}:{query}", download=False)
 
-        return [VideoLink(url = e["url"], video_id = e["id"]) for e in info["entries"]]
-    
+        output = []
+        for e in info["entries"]:
+            output.append(VideoLink(url = e["url"], video_id = e["id"]))
+            
+            output[-1].video_id = e.get("id")
+            output[-1].title = e.get("title")
+            output[-1].channel = e.get("channel")
+            output[-1].duration = e.get("duration")
+            output[-1].views = e.get("view_count")
+        
