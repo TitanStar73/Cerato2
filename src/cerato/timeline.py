@@ -2,6 +2,7 @@
 Manages the main timeline
 """
 from .source import *
+from .effects import *
 
 import numpy as np
 import numpy as np
@@ -37,10 +38,17 @@ class AudioTimeline:
     def _build(self, preview=True):
         self.audio._download(not preview)
         self.clip = AudioFileClip(self.audio.filepath)
-        self.clip = self.clip.subclipped(0, min(self.end - self.start, self.clip.duration)).with_start(self.start)
         for binding in self.bindings:
             binding._build(preview, self)
-        
+        self.clip = self.clip.subclipped(0, min(self.end - self.start, self.clip.duration)).with_start(self.start)
+
+    def bind(self, binding):
+        self.bindings.append(binding)
+
+    def __add__(self, other):
+        self.bindings.append(other)
+        return self
+
 
 class VideoTimeline:
     def __init__(self, video: VideoLink | VideoFile, start = 0, end = 0, z = 0):
@@ -74,10 +82,17 @@ class VideoTimeline:
         frame[:,:,3] = 255
 
         for binding in self.bindings:
-            binding._get_frame(t, res, self)
+            frame = binding._get_frame(t-self.start, res, frame, self)
 
         return _cover(frame,W,H)
-        
+
+    def bind(self, binding):
+        self.bindings.append(binding)
+
+    def __add__(self, other):
+        self.bindings.append(other)
+        return self
+
 
 class Timeline:
     def __init__(self, resolution = (1080,1080), preview_resolution = (480,480), fps = 60, preview_fps = 30):
@@ -134,7 +149,15 @@ class Timeline:
 
 if __name__ == "__main__":
     tl = Timeline()
-    tl.append_audio(AudioTimeline(AudioFile("song.wav"), start=2, end=5))
-    tl.append_video(VideoTimeline(VideoFile("P1.mp4"), start=1,end=4))
+    
+    a1 = AudioTimeline(AudioFile("song.wav"), start=2, end=5)
+    a1.bind(AudioVolume(5))
+    tl.append_audio(
+        a1
+    )
 
+    v1 = VideoTimeline(VideoFile("P1.mp4"), start=1,end=4)
+    v1.bind(VideoReverse())
+    tl.append_video(v1)
+    
     tl.render("output.mp4")
