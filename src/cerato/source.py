@@ -14,19 +14,8 @@ def _id_from_link(url: str) -> str:
         return url
     raise ValueError(f"Could not find a youtube video id in: {url!r}")
 
-class Video:
-    def __new__(cls, source):
-        URL_PATTERN = r"""(?:https?://|www\.)[^\s<>"']+(?<![.,;:!?])"""
 
-        if cls is Video:  # only reroute direct Video(...) calls
-            cls = VideoLink if URL_PATTERN.fullmatch(source) else VideoFile
-        return super().__new__(cls)
-
-    def __init__(self, source):
-        self.source = source
-
-
-class VideoLink(Video):
+class VideoLink():
     def __init__(self, url:str, video_id = None):
         self.url = url
         self.filepath = None
@@ -38,8 +27,6 @@ class VideoLink(Video):
         self.max_res = None
 
         #self._get_remaining_info()
-
-
 
     def _download(self, high_res = False):
         """
@@ -89,7 +76,7 @@ class VideoLink(Video):
                     )
 
 
-class VideoFile(Video):
+class VideoFile():
     def __init__(self, filepath:str):
         self.filepath = filepath
 
@@ -123,4 +110,5 @@ class SearchTool:
             output[-1].channel = e.get("channel")
             output[-1].duration = e.get("duration")
             output[-1].views = e.get("view_count")
-        
+
+        return output
