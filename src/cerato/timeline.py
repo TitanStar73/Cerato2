@@ -163,6 +163,7 @@ if __name__ == "__main__":
         ("VideoSpeed: 0.5x", 3, [VideoSpeed(0.5)], None),
         ("VideoSpeed: freeze", 1, [VideoTrim(0.5), VideoSpeed(0)], None),
         ("VideoCrop", 1.5, [VideoCrop(lambda t: 0.15*t**2, lambda t: 0.15*t**2, lambda t: 1 - 0.15*t**2, lambda t: 1 - 0.15*t**2)], None),
+        ("VideoCrop: fill, top left to bottom right", 1.5, [VideoCrop(lambda t: 0.2*t**2, lambda t: 0.2*t**2, lambda t: 0.5 + 0.2*t**2, lambda t: 0.5 + 0.2*t**2, fill=True)], None),
         ("VideoZoom: in", 1.5, [VideoZoom(lambda t: 1 + t**2)], None),
         ("VideoZoom: flips over as x goes -ve", 1.5, [VideoZoom(lambda t: 1 - t**2, 1)], None),
         ("VideoPosition: bottom left to top right", 1.5, [VideoZoom(0.5), VideoPosition(lambda t: 0.25*t**2 - 0.25, lambda t: 0.25 - 0.25*t**2)], None),
