@@ -197,32 +197,40 @@ class VideoSpeed(VideoBinding):
         return get_reversed
 
 class VideoCrop(VideoBinding):
-    def __init__(self, x1 = 0, y1 = 0, x2 = None, y2 = None):
+    def __init__(self, x1 = 0, y1 = 0, x2 = None, y2 = None, fill = False):
         """
-        Keep only the region from (x1, y1) to (x2, y2), which then fills the screen
+        Keep only the region from (x1, y1) to (x2, y2), the rest becomes transparent (so black, if nothing is behind)
         Fractions of the frame, (0, 0) is the top left and (1, 1) the bottom right. May be -ve to indicate distance from the right/bottom
         Each can be a function of t
+        - fill: Enlarge the region to fill the screen, instead of leaving it where it was. It is then centered, so VideoZoom and VideoPosition can place it anywhere
         """
         super().__init__()
         self.x1 = x1
         self.y1 = y1
         self.x2 = x2
         self.y2 = y2
+        self.fill = fill
 
     def _get_frame(self, t, res, frame, vt):
-        def edges(start, end, size):
+        def edges(start, end):
             start, end = _value(start, t), _value(end, t)
             end = 1 if end is None else end
-            start, end = [min(1, max(0, v + 1 if v < 0 else v)) for v in (start, end)]
-            if start >= end:
-                raise ValueError(f"VideoCrop leaves nothing at t={t}: {start} to {end}")
-            start = min(round(start * size), size - 1)
-            return start, max(round(end * size), start + 1)
+            return [min(1, max(0, v + 1 if v < 0 else v)) for v in (start, end)]
 
         h, w = frame.shape[:2]
-        x1, x2 = edges(self.x1, self.x2, w)
-        y1, y2 = edges(self.y1, self.y2, h)
-        return frame[y1:y2, x1:x2]
+        x1, x2 = edges(self.x1, self.x2)
+        y1, y2 = edges(self.y1, self.y2)
+
+        if not self.fill:
+            # how much of each pixel is inside the region, so that moving edges are smooth
+            inside_x = np.clip(np.minimum(np.arange(w) + 1, x2 * w) - np.maximum(np.arange(w), x1 * w), 0, 1)
+            inside_y = np.clip(np.minimum(np.arange(h) + 1, y2 * h) - np.maximum(np.arange(h), y1 * h), 0, 1)
+            return _scale_alpha(frame, np.outer(inside_y, inside_x))
+
+        if x1 >= x2 or y1 >= y2:
+            raise ValueError(f"VideoCrop leaves nothing to fill the screen with at t={t}: ({x1}, {y1}) to ({x2}, {y2})")
+        left, top = min(round(x1 * w), w - 1), min(round(y1 * h), h - 1)
+        return frame[top:max(round(y2 * h), top + 1), left:max(round(x2 * w), left + 1)]
 
 class VideoZoom(VideoBinding):
     def __init__(self, x = 1, y = None):
