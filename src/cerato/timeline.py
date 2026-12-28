@@ -54,21 +54,49 @@ def _to_frame(t, fps):
     """The frame closest to t seconds. Halfway always rounds up, even if t is slightly off"""
     return int(np.floor(t * fps + 0.5 + 1e-6))
 
+class _VideoReader:
+    """An open file is a running ffmpeg using a lot of memory. So only open it once a frame is needed, and close it when done"""
+    def __init__(self, filepath):
+        self.filepath = filepath
+        self.file = None
+
+    def get_frame(self, t):
+        if self.file is None: #also opens it again if a frame is needed after closing
+            self.file = VideoFileClip(self.filepath, audio=False)
+        return self.file.get_frame(t)
+
+    def close(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+class _LazyClip(VideoClip):
+    """moviepy reads a frame after every change (trim, speed...) to find the new size, which opens the file. This only does so if the size is needed"""
+    @property
+    def size(self):
+        if self._size is None:
+            self._size = self.get_frame(0).shape[:2][::-1]
+        return self._size
+
+    @size.setter
+    def size(self, size):
+        self._size = size
+
+    def with_updated_frame_function(self, frame_function):
+        clip = self.copy()
+        clip.frame_function = frame_function
+        clip.size = None
+        return clip
+
 def _open_video(filepath):
-    """Same as VideoFileClip, but the file is only opened once a frame is needed. That is slow, and not needed when all of its chunks are reused"""
+    """Same as VideoFileClip, but lazy. Returns the clip and its reader"""
     infos = ffmpeg_parse_infos(filepath)
-    clip = VideoClip(duration=infos["video_duration"])
+    reader = _VideoReader(filepath)
+    clip = _LazyClip(duration=infos["video_duration"])
     clip.fps = infos["video_fps"]
-    clip.size = infos["video_size"]
-    if abs(infos.get("video_rotation", 0)) in (90, 270):
-        clip.size = clip.size[::-1]
-
-    @lru_cache(maxsize=1)
-    def opened():
-        return VideoFileClip(filepath, audio=False)
-
-    clip.frame_function = lambda t: opened().get_frame(t)
-    return clip
+    clip.size = None
+    clip.frame_function = reader.get_frame
+    return clip, reader
 
 def _cover(frame, W, H):
     h, w = frame.shape[:2]
@@ -95,15 +123,21 @@ class AudioTimeline:
         self.bindings = []
         self.clip = None
         self._durations = [] #of self.clip, before each binding
+        self._reader = None #the open file
 
     def _build(self, preview=True):
         self.audio._download(not preview)
-        self.clip = AudioFileClip(self.audio.filepath)
+        self._close()
+        self.clip = self._reader = AudioFileClip(self.audio.filepath)
         self._durations = []
         for binding in self.bindings:
             self._durations.append(self.clip.duration)
             binding._build(preview, self)
         self.clip = self.clip.subclipped(0, min(self.end - self.start, self.clip.duration)).with_start(self.start)
+
+    def _close(self):
+        if self._reader is not None:
+            self._reader.close()
 
     def _hash(self):
         """Same hash = sounds the same. None if any binding has no hash. Must be built first"""
@@ -133,15 +167,21 @@ class VideoTimeline:
         self.bindings = []
         self.clip = None
         self._durations = [] #of self.clip, before each binding
+        self._reader = None #the open file
 
 
     def _build(self, preview=True):
         self.video._download(not preview)
-        self.clip = _open_video(self.video.filepath)
+        self._close()
+        self.clip, self._reader = _open_video(self.video.filepath)
         self._durations = []
         for binding in self.bindings:
             self._durations.append(self.clip.duration)
             binding._build(preview, self)
+
+    def _close(self):
+        if self._reader is not None:
+            self._reader.close()
 
     def _frames(self, fps):
         """First and last (not included) frame in the timeline. Must be built first"""
@@ -203,6 +243,10 @@ class Timeline:
     def _build(self, preview):
         for x in self.audio_timeline + self.video_timeline:
             x._build(preview)
+
+    def _close(self):
+        for x in self.audio_timeline + self.video_timeline:
+            x._close()
 
     def _layers(self, fps):
         """List of (VideoTimeline, first frame, last frame (not included)), from back to front. Must be built first"""
@@ -270,7 +314,10 @@ class Timeline:
 
             @lru_cache(maxsize=1)
             def make_frame(i):
-                return vt._get_frame(i / FPS, (W,H))
+                frame = vt._get_frame(i / FPS, (W,H))
+                if vt_first + i == vt_last - 1: #that was its last frame
+                    vt._close()
+                return frame
 
             def part(get, is_mask):
                 clip = VideoClip(is_mask=is_mask, duration=(b - a) / FPS)
@@ -288,7 +335,14 @@ class Timeline:
         video = CompositeVideoClip([bg]+layers)
         if not is_chunk:
             video = video.with_audio(self._audio(start, end))
-        video.write_videofile(filepath, fps=FPS, codec="libx264", audio_codec="aac", logger=None if is_chunk else "bar")
+
+        # ffmpeg defaults to the colors of SD video without saying so, which players then show as HD
+        colors = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+        try:
+            video.write_videofile(filepath, fps=FPS, codec="libx264", audio_codec="aac", ffmpeg_params=colors, logger=None if is_chunk else "bar")
+        finally:
+            if not is_chunk:
+                self._close()
 
     def render(self, filepath, preview=True):
         """
@@ -296,6 +350,12 @@ class Timeline:
         - Chunks are stored in the folder chunk_cache, and deleted once they aren't used for a few renders
         - Chunks with a binding that has no _hash are always rendered again
         """
+        try:
+            self._render_chunks(filepath, preview)
+        finally:
+            self._close()
+
+    def _render_chunks(self, filepath, preview):
         res, FPS = self._output(preview)
         self._build(preview)
         chunks = self._chunks(FPS)
@@ -345,7 +405,8 @@ class Timeline:
                 inputs = ["-i", os.path.join(folder, file)]
 
             with open(os.path.join(folder, "chunks.txt"), "w") as f:
-                f.writelines(f"file '{file}'\n" for file in files)
+                # the length is given as files only store it in whole milliseconds, which adds up over many chunks
+                f.writelines(f"file '{file}'\nduration {(last - first) / FPS:.6f}\n" for file, (first, last) in zip(files, chunks))
             subprocess.run(
                 [FFMPEG_BINARY, "-v", "error", "-xerror", "-y", "-f", "concat", "-safe", "0", "-i", f.name, *inputs, "-c", "copy", os.path.abspath(filepath)],
                 stdin=subprocess.DEVNULL, check=True,

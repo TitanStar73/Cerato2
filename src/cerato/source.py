@@ -59,6 +59,7 @@ class VideoLink():
             "format": format_str,
             "merge_output_format": "mp4",
             "outtmpl": filepath,
+            "format_sort": ["hdr:SDR"], #HDR is preferred by default, but its colors look washed out once rendered
             "js_runtimes": {
                 "node": {}
             },

@@ -240,13 +240,13 @@ class VideoSpeed(VideoBinding):
     def _reversed(self, clip, speed):
         # Going back a frame restarts ffmpeg, which is slow. So read chunks of frames forwards, then play them backwards
         last = max(0, int(np.ceil(clip.duration * clip.fps - 1e-5)) - 1)
-        chunk = max(1, min(60, 256 * 1024**2 // (clip.w * clip.h * 3))) #at most 256MB
         frames = {}
 
         def get_reversed(get_frame, t):
             i = max(0, last - int(t * speed * clip.fps + 1e-5))
             if i not in frames:
                 frames.clear()
+                chunk = max(1, min(60, 256 * 1024**2 // (clip.w * clip.h * 3))) #at most 256MB
                 for j in range(max(0, i - chunk + 1), i + 1):
                     frames[j] = get_frame(j / clip.fps)
             return frames[i]
