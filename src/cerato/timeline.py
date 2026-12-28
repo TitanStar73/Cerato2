@@ -150,16 +150,72 @@ class Timeline:
 
 
 if __name__ == "__main__":
+    # Showcases every binding, one after another. P1.mp4 is ~1.5s long and song.wav is ~8s long
     tl = Timeline()
-    
-    a1 = AudioTimeline(AudioFile("song.wav"), start=2, end=5)
-    a1.bind(AudioVolume(5))
-    tl.append_audio(
-        a1
-    )
 
-    v1 = VideoTimeline(VideoFile("P1.mp4"), start=1,end=4)
-    v1.bind(VideoRotate(180))
-    tl.append_video(v1)
-    
+    # name, length in seconds, bindings, bindings for a second copy behind it (None = nothing behind)
+    behind = [VideoZoom(-1, 1), VideoColor(saturation=0)]
+    video_scenes = [
+        ("Original", 1.5, [], None),
+        ("VideoTrim", 0.75, [VideoTrim(0.5, -0.25)], None),
+        ("VideoSpeed: reverse", 1.5, [VideoSpeed(-1)], None),
+        ("VideoSpeed: 2x", 0.75, [VideoSpeed(2)], None),
+        ("VideoSpeed: 0.5x", 3, [VideoSpeed(0.5)], None),
+        ("VideoSpeed: freeze", 1, [VideoTrim(0.5), VideoSpeed(0)], None),
+        ("VideoCrop", 1.5, [VideoCrop(lambda t: 0.15*t**2, lambda t: 0.15*t**2, lambda t: 1 - 0.15*t**2, lambda t: 1 - 0.15*t**2)], None),
+        ("VideoZoom: in", 1.5, [VideoZoom(lambda t: 1 + t**2)], None),
+        ("VideoZoom: flips over as x goes -ve", 1.5, [VideoZoom(lambda t: 1 - t**2, 1)], None),
+        ("VideoPosition: bottom left to top right", 1.5, [VideoZoom(0.5), VideoPosition(lambda t: 0.25*t**2 - 0.25, lambda t: 0.25 - 0.25*t**2)], None),
+        ("VideoRotate: 90 clockwise", 1.5, [VideoRotate(90)], None),
+        ("VideoRotate: full spin", 1.5, [VideoZoom(0.45), VideoRotate(lambda t: 160*t**2, expand=False)], None),
+        ("VideoOpacity", 1.5, [VideoOpacity(lambda t: t**2 / 2.25)], behind),
+        ("VideoFade", 1.5, [VideoFade(0.5, 0.5)], behind),
+        ("VideoColor: brightness", 1.5, [VideoColor(brightness=lambda t: t**2)], None),
+        ("VideoColor: contrast", 1.5, [VideoColor(contrast=lambda t: t**2)], None),
+        ("VideoColor: saturation", 1.5, [VideoColor(saturation=lambda t: t**2)], None),
+        ("VideoBlur", 1.5, [VideoBlur(lambda t: 0.02*t**2)], None),
+        ("Everything together", 1.5, [
+            VideoSpeed(-1),
+            VideoCrop(0.1, 0.1, -0.1, -0.1),
+            VideoColor(saturation=lambda t: 1 + t**2),
+            VideoZoom(lambda t: 0.2 + 0.1*t**2),
+            VideoRotate(lambda t: 160*t**2, expand=False),
+            VideoPosition(lambda t: 0.25 - 0.2*t**2, -0.2),
+            VideoOpacity(0.9),
+            VideoFade(0.25, 0.25),
+        ], [VideoBlur(lambda t: 0.02*t**2)]),
+    ]
+
+    audio_scenes = [
+        ("Original", 3, []),
+        ("AudioVolume", 3, [AudioVolume(lambda t: t**2 / 9)]),
+        ("AudioTrim", 3, [AudioTrim(2, 5)]),
+        ("AudioSpeed: 2x", 3, [AudioSpeed(2)]),
+        ("AudioSpeed: 2x, pitch follows", 3, [AudioSpeed(2, keep_pitch=False)]),
+        ("AudioSpeed: 0.5x", 3, [AudioSpeed(0.5)]),
+        ("AudioSpeed: reverse", 3, [AudioSpeed(-1)]),
+        ("AudioFade", 3, [AudioFade(1, 1)]),
+        ("Everything together", 4, [AudioTrim(1, -1), AudioSpeed(-1.5), AudioVolume(lambda t: 1 - t**2 / 32), AudioFade(0.5, 1)]),
+    ]
+
+    start = 0
+    for name, length, bindings, background in video_scenes:
+        print(f"Video {start:5.2f}s - {start + length:5.2f}s  {name}")
+        layers = [bindings] if background is None else [background, bindings]
+        for z, layer in enumerate(layers):
+            v = VideoTimeline(VideoFile("P1.mp4"), start=start, end=start + length, z=z)
+            for binding in layer:
+                v += binding
+            tl.append_video(v)
+        start += length
+
+    start = 0
+    for name, length, bindings in audio_scenes:
+        print(f"Audio {start:5.2f}s - {start + length:5.2f}s  {name}")
+        a = AudioTimeline(AudioFile("song.wav"), start=start, end=start + length)
+        for binding in bindings:
+            a += binding
+        tl.append_audio(a)
+        start += length
+
     tl.render("output.mp4")
