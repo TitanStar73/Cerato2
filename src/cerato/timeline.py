@@ -2,13 +2,73 @@
 Manages the main timeline
 """
 from .source import *
+from .source import _file_id
 from .effects import *
+from .effects import _hash_binding
+from .cache import ChunkCache
 
-import numpy as np
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+from functools import lru_cache
+
+import cv2
+import moviepy
 import numpy as np
 from moviepy import AudioFileClip, CompositeAudioClip, VideoClip, ColorClip, CompositeVideoClip, VideoFileClip
-from functools import lru_cache
-import cv2
+from moviepy.config import FFMPEG_BINARY
+from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
+
+CHUNK_SECONDS = 2 #longest chunk
+CHUNK_FOLDER = "chunk_cache"
+CHUNK_KEEP = 4 #delete chunks which aren't used for this many renders
+
+def _code_version():
+    """Changes with anything that can make the same timeline render differently, so that chunks from older code aren't reused"""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    code = [moviepy.__version__, cv2.__version__]
+    for name in ("effects.py", "timeline.py"):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            code.append(f.read().split('\nif __name__ == "__main__":')[0]) #the demo doesn't matter
+    return code
+
+_CODE_VERSION = _code_version()
+
+def _digest(value):
+    """The same value always gives the same name"""
+    def plain(v):
+        if isinstance(v, (np.ndarray, np.generic)):
+            return v.tolist()
+        raise TypeError(f"_hash can't contain a {type(v).__name__}: {v!r}")
+
+    return hashlib.sha256(json.dumps([_CODE_VERSION, value], default=plain).encode()).hexdigest()
+
+def _hash_bindings(bindings, durations, *args):
+    """List of the hash of each binding, or None if any of them has no hash"""
+    hashes = [_hash_binding(binding, *args, duration) for binding, duration in zip(bindings, durations)]
+    return None if None in hashes else hashes
+
+def _to_frame(t, fps):
+    """The frame closest to t seconds. Halfway always rounds up, even if t is slightly off"""
+    return int(np.floor(t * fps + 0.5 + 1e-6))
+
+def _open_video(filepath):
+    """Same as VideoFileClip, but the file is only opened once a frame is needed. That is slow, and not needed when all of its chunks are reused"""
+    infos = ffmpeg_parse_infos(filepath)
+    clip = VideoClip(duration=infos["video_duration"])
+    clip.fps = infos["video_fps"]
+    clip.size = infos["video_size"]
+    if abs(infos.get("video_rotation", 0)) in (90, 270):
+        clip.size = clip.size[::-1]
+
+    @lru_cache(maxsize=1)
+    def opened():
+        return VideoFileClip(filepath, audio=False)
+
+    clip.frame_function = lambda t: opened().get_frame(t)
+    return clip
 
 def _cover(frame, W, H):
     h, w = frame.shape[:2]
@@ -34,13 +94,21 @@ class AudioTimeline:
         self.end = end
         self.bindings = []
         self.clip = None
+        self._durations = [] #of self.clip, before each binding
 
     def _build(self, preview=True):
         self.audio._download(not preview)
         self.clip = AudioFileClip(self.audio.filepath)
+        self._durations = []
         for binding in self.bindings:
+            self._durations.append(self.clip.duration)
             binding._build(preview, self)
         self.clip = self.clip.subclipped(0, min(self.end - self.start, self.clip.duration)).with_start(self.start)
+
+    def _hash(self):
+        """Same hash = sounds the same. None if any binding has no hash. Must be built first"""
+        bindings = _hash_bindings(self.bindings, self._durations, self)
+        return None if bindings is None else [_file_id(self.audio.filepath), self.start, self.end, bindings]
 
     def bind(self, binding):
         self.bindings.append(binding)
@@ -64,15 +132,28 @@ class VideoTimeline:
         self.z = z
         self.bindings = []
         self.clip = None
+        self._durations = [] #of self.clip, before each binding
 
 
     def _build(self, preview=True):
         self.video._download(not preview)
-        self.clip = VideoFileClip(self.video.filepath,audio = False)
+        self.clip = _open_video(self.video.filepath)
+        self._durations = []
         for binding in self.bindings:
+            self._durations.append(self.clip.duration)
             binding._build(preview, self)
 
-    
+    def _frames(self, fps):
+        """First and last (not included) frame in the timeline. Must be built first"""
+        first = _to_frame(self.start, fps)
+        length = int(np.ceil(self.clip.duration * fps - 1e-5)) #the clip may be shorter than its slot, e.g. after VideoTrim
+        return first, min(first + length, _to_frame(self.end, fps))
+
+    def _hash(self, ts):
+        """Same hash = looks the same at each of ts (seconds since start). None if any binding has no hash. Must be built first"""
+        bindings = _hash_bindings(self.bindings, self._durations, ts, self)
+        return None if bindings is None else [_file_id(self.video.filepath), ts, bindings]
+
     def _get_frame(self, t, res):
         W,H = res
         rgb = self.clip.get_frame(t)
@@ -116,37 +197,162 @@ class Timeline:
         self.audio_timeline.append(item)
         self.end = max(self.end, self.audio_timeline[-1].end)
 
-    def render(self, filepath, preview=True):
-        W, H = self.preview_resolution if preview else self.resolution
-        FPS = self.preview_fps if preview else self.fps
-        DURATION = self.end - self.start
+    def _output(self, preview):
+        return (self.preview_resolution, self.preview_fps) if preview else (self.resolution, self.fps)
 
-        for x in self.audio_timeline:
-            x._build(preview)
-        
-        audio = CompositeAudioClip([x.clip for x in self.audio_timeline]) if self.audio_timeline else None
-
-
-        for x in self.video_timeline:
+    def _build(self, preview):
+        for x in self.audio_timeline + self.video_timeline:
             x._build(preview)
 
-        def create_clip(vt):
-            duration = min(vt.end - vt.start, vt.clip.duration) #the clip may be shorter than its slot, e.g. after VideoTrim
+    def _layers(self, fps):
+        """List of (VideoTimeline, first frame, last frame (not included)), from back to front. Must be built first"""
+        layers = [(vt, *vt._frames(fps)) for vt in sorted(self.video_timeline, key=lambda x:x.z)]
+        return [(vt, first, last) for vt, first, last in layers if first < last]
+
+    def _audio(self, start, end):
+        """The audio from start to end, or None if there isn't any. Must be built first"""
+        if not self.audio_timeline:
+            return None
+        audio = CompositeAudioClip([x.clip for x in self.audio_timeline])
+        if start >= audio.duration:
+            return None
+        return audio.subclipped(start, min(end, audio.duration))
+
+    def _chunks(self, fps):
+        """
+        List of (first frame, last frame (not included)), which cover the whole timeline. Must be built first
+        Splits wherever a clip starts or ends, and every CHUNK_SECONDS within a clip. If clips overlap, the seconds are counted from the start of the one at the back
+        """
+        start, end = _to_frame(self.start, fps), _to_frame(self.end, fps)
+        layers = self._layers(fps)
+        step = max(1, _to_frame(CHUNK_SECONDS, fps))
+
+        edges = {start, end}
+        for _, first, last in layers:
+            edges.update(x for x in (first, last) if start < x < end)
+        edges = sorted(edges)
+
+        splits = set(edges)
+        for a, b in zip(edges, edges[1:]):
+            origin = next((first for _, first, last in layers if first <= a < last), a)
+            splits.update(range(a + (origin - a) % step, b, step))
+        splits = sorted(splits)
+        return list(zip(splits, splits[1:]))
+
+    def _hash(self, first, last, res, fps):
+        """Same hash = the frames from first to last (not included) look the same. None if any binding has no hash. Must be built first"""
+        layers = []
+        for vt, vt_first, vt_last in self._layers(fps):
+            a, b = max(first, vt_first), min(last, vt_last)
+            if a < b:
+                layers.append([a - first, vt._hash([(i - vt_first) / fps for i in range(a, b)])])
+        if any(layer is None for _, layer in layers):
+            return None
+        return _digest([res, fps, last - first, layers]) #nothing here depends on where the chunk is, so it can be moved
+
+    def _complete_render(self, filepath, preview=True, start=0, end=None, is_chunk=False):
+        """
+        Renders everything from start to end (in seconds, None = until the end), without reusing anything
+        - is_chunk: Used by render(), which has already built the timeline and adds the audio itself
+        """
+        (W, H), FPS = self._output(preview)
+        end = self.end if end is None else end
+        first, last = _to_frame(start, FPS), _to_frame(end, FPS)
+        if first >= last:
+            raise ValueError(f"Nothing to render from {start}s to {end}s")
+
+        if not is_chunk:
+            self._build(preview)
+
+        # Half a frame is added or removed below so that all times are in the middle of a frame, and never round to the wrong one
+        def create_clip(vt, vt_first, vt_last):
+            a, b = max(first, vt_first), min(last, vt_last)
 
             @lru_cache(maxsize=1)
-            def make_frame(t):
-                return vt._get_frame(t, (W,H))
+            def make_frame(i):
+                return vt._get_frame(i / FPS, (W,H))
 
-            rgb = VideoClip(lambda t: make_frame(t)[:,:,:3], duration=duration)
-            mask = VideoClip(lambda t: make_frame(t)[:,:,3]/255, is_mask=True, duration=duration)
-            return rgb.with_mask(mask).with_start(vt.start)
+            def part(get, is_mask):
+                clip = VideoClip(is_mask=is_mask, duration=(b - a) / FPS)
+                clip.size = (W, H)
+                clip.frame_function = lambda t: get(make_frame(int(t * FPS) + a - vt_first))
+                return clip
 
-        layers = [create_clip(vt) for vt in sorted(self.video_timeline, key=lambda x:x.z)]
+            rgb = part(lambda frame: frame[:,:,:3], False)
+            mask = part(lambda frame: frame[:,:,3]/255, True)
+            return rgb.with_mask(mask).with_start((a - first - 0.5) / FPS)
 
-        bg = ColorClip((W,H), duration=DURATION)
-        video = CompositeVideoClip([bg]+layers).with_audio(audio)
-        video.write_videofile(filepath, fps=FPS, codec="libx264", audio_codec="aac")
+        layers = [create_clip(*layer) for layer in self._layers(FPS) if layer[1] < last and layer[2] > first]
 
+        bg = ColorClip((W,H), duration=(last - first + 0.5) / FPS)
+        video = CompositeVideoClip([bg]+layers)
+        if not is_chunk:
+            video = video.with_audio(self._audio(start, end))
+        video.write_videofile(filepath, fps=FPS, codec="libx264", audio_codec="aac", logger=None if is_chunk else "bar")
+
+    def render(self, filepath, preview=True):
+        """
+        Renders the timeline in chunks, reusing the ones that haven't changed since an earlier render
+        - Chunks are stored in the folder chunk_cache, and deleted once they aren't used for a few renders
+        - Chunks with a binding that has no _hash are always rendered again
+        """
+        res, FPS = self._output(preview)
+        self._build(preview)
+        chunks = self._chunks(FPS)
+        if not chunks:
+            raise ValueError("The timeline is empty")
+
+        cache = ChunkCache(CHUNK_FOLDER, CHUNK_KEEP)
+        used = set()
+        rendered = 0
+
+        # Files are made in a temporary folder and then moved, so that the cache never has a half rendered one
+        with tempfile.TemporaryDirectory(prefix="partial_", dir=cache.folder) as folder:
+            def get_file(key, extension, create):
+                """Finds the file in the cache, or creates it. Returns its path relative to folder, and if it was created"""
+                name = f"{key}.{extension}"
+                if key is not None and cache.has(name):
+                    used.add(name)
+                    return f"../{name}", False
+
+                path = os.path.join(folder, f"{len(os.listdir(folder))}.{extension}")
+                create(path)
+                if key is None:
+                    return os.path.basename(path), True
+                os.replace(path, cache.path(name))
+                used.add(name)
+                return f"../{name}", True
+
+            files = []
+            for n, (first, last) in enumerate(chunks):
+                start, end = first / FPS, last / FPS
+
+                def create(path):
+                    print(f"Rendering chunk {n + 1}/{len(chunks)}: {start:.2f}s - {end:.2f}s")
+                    self._complete_render(filepath=path, preview=preview, start=start, end=end, is_chunk=True)
+
+                file, created = get_file(self._hash(first, last, res, FPS), "mp4", create)
+                files.append(file)
+                rendered += created
+
+            # The audio is quick, and joining pieces of it leaves gaps. So it is not split into chunks
+            inputs = []
+            audio = self._audio(self.start, self.end)
+            if audio is not None:
+                hashes = [x._hash() for x in self.audio_timeline]
+                key = None if None in hashes else _digest([self.start, self.end, hashes])
+                file, _ = get_file(key, "m4a", lambda path: audio.write_audiofile(path, fps=44100, nbytes=4, codec="aac", logger=None))
+                inputs = ["-i", os.path.join(folder, file)]
+
+            with open(os.path.join(folder, "chunks.txt"), "w") as f:
+                f.writelines(f"file '{file}'\n" for file in files)
+            subprocess.run(
+                [FFMPEG_BINARY, "-v", "error", "-xerror", "-y", "-f", "concat", "-safe", "0", "-i", f.name, *inputs, "-c", "copy", os.path.abspath(filepath)],
+                stdin=subprocess.DEVNULL, check=True,
+            )
+
+        cache.retire(used, preview)
+        print(f"Saved {filepath}: rendered {rendered} chunks, reused {len(chunks) - rendered}")
 
 
 if __name__ == "__main__":
