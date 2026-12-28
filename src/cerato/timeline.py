@@ -15,7 +15,7 @@ def _cover(frame, W, H):
     scale = max(W / w, H / h)
 
     # crop the source to the target proportions
-    cw, ch = min(w, round(W / scale)), min(h, round(H / scale))
+    cw, ch = min(w, max(1, round(W / scale))), min(h, max(1, round(H / scale)))
     x, y = (w - cw) // 2, (h - ch) // 2
     frame = frame[y:y + ch, x:x + cw]
 
@@ -159,7 +159,7 @@ if __name__ == "__main__":
     )
 
     v1 = VideoTimeline(VideoFile("P1.mp4"), start=1,end=4)
-    v1.bind(VideoReverse())
+    v1.bind(VideoRotate(180))
     tl.append_video(v1)
     
     tl.render("output.mp4")
