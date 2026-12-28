@@ -20,6 +20,12 @@ def _id_from_link(url: str) -> str:
     raise ValueError(f"Could not find a youtube video id in: {url!r}")
 
 
+def _file_id(filepath):
+    """Changes whenever the file is replaced or edited"""
+    info = os.stat(filepath)
+    return [os.path.abspath(filepath), info.st_size, info.st_mtime_ns]
+
+
 class VideoLink():
     def __init__(self, url:str, video_id = None):
         self.url = url
@@ -53,6 +59,7 @@ class VideoLink():
             "format": format_str,
             "merge_output_format": "mp4",
             "outtmpl": filepath,
+            "format_sort": ["hdr:SDR"], #HDR is preferred by default, but its colors look washed out once rendered
             "js_runtimes": {
                 "node": {}
             },
